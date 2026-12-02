@@ -40,7 +40,7 @@ def get_job_uuid(log: Path) -> tuple[uuid.UUID, str, str]:
 def _logs_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID, job_uuid: uuid.UUID, pid: str, parent_pid: str) -> pyarrow.Table:
     """Generates a table with log-specific metadata. That way we can directly tie log files to 
     traced files for each job and quick querying of workers for each job."""
-    print(report._modules)
+    # print(report._modules)
     schema = pyarrow.schema({
         "log_uuid": pyarrow.uuid(),
         "job_uuid": pyarrow.uuid(),
@@ -259,9 +259,9 @@ def convert_log(log: Path, output_dir: Path | None = None) -> dict[str, Path]:
         _write(_file_paths_to_table(report), path, "FILES")
         written["FILES"] = path
 
-        path = output_dir / "JOB.parquet"
-        _write(_job_to_table(report), path, "JOB")
-        written["JOB"] = path
+        path = output_dir / "JOBS.parquet"
+        _write(_job_to_table(report), path, "JOBS")
+        written["JOBS"] = path
 
         for module in report.modules:
             table = None # init
@@ -270,9 +270,11 @@ def convert_log(log: Path, output_dir: Path | None = None) -> dict[str, Path]:
                 table = _dxt_to_table(report, module, log_uuid)
             elif module in SUPPORTED_MODULES:
                 if module == "HEATMAP":
-                    table = _heatmap_to_table(report, log_uuid)
+                    # table = _heatmap_to_table(report, log_uuid)
+                    continue
                 elif module == "LUSTRE":
-                    table = _lustre_to_table(report, log_uuid)
+                    # table = _lustre_to_table(report, log_uuid)
+                    continue
                 else:
                     table = _module_to_table(report, module, log_uuid)
             else:
