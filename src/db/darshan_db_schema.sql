@@ -15,7 +15,7 @@ CREATE TABLE jobs (
 CREATE TABLE logs (
     uuid BINARY(16) PRIMARY KEY,
     job_uuid BINARY(16),
-    hash UBIGINT,
+    path VARCHAR,
     pid INTEGER,
     parent_pid INTEGER,
     posix_size UBIGINT,

@@ -23,7 +23,7 @@ SUPPORTED_DXT_MODULES = {"DXT_POSIX", "DXT_MPIIO"}
 PID_MAPPING = {}
 
 
-def get_job_uuid(log: Path) -> uuid.UUID:
+def get_job_uuid(log: Path) -> tuple[uuid.UUID, str, str]:
     """Gets or generates a UUID for a job. Repeat PIDs across multiple logs all have the same parent
     process, so they're all a part of the same job. The chances a PID being reused across multiple logs
     is pretty low, but not impossible."""
@@ -34,13 +34,39 @@ def get_job_uuid(log: Path) -> uuid.UUID:
         PID_MAPPING[parent_pid] = uuid.uuid7() # generate a unique job id as the primary key in a db
     job_uuid = PID_MAPPING[parent_pid]
 
-    return job_uuid
+    return job_uuid, parent_pid, child_pid
 
 
-def _logs_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID, job_uuid: uuid.UUID) -> pyarrow.Table:
+def _logs_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID, job_uuid: uuid.UUID, pid: str, parent_pid: str) -> pyarrow.Table:
     """Generates a table with log-specific metadata. That way we can directly tie log files to 
     traced files for each job and quick querying of workers for each job."""
-    ...
+    print(report._modules)
+    schema = pyarrow.schema({
+        "log_uuid": pyarrow.uuid(),
+        "job_uuid": pyarrow.uuid(),
+        "posix_size": pyarrow.int64(),
+        "stdio_size": pyarrow.int64(),
+        "lustre_size": pyarrow.int64(),
+        "heatmap_size": pyarrow.int64(),
+        "dxt_posix_size": pyarrow.int64(),
+        "dxt_mpiio_size": pyarrow.int64(),
+        "pid": pyarrow.string(),
+        "parent_pid": pyarrow.string()
+    })
+
+    log_metadata = {
+        "log_uuid": [log_uuid],
+        "job_uuid": [job_uuid],
+        "posix_size": [report._modules.get("POSIX", {}).get("len", -1)], # set size to -1 if not found
+        "stdio_size": [report._modules.get("STDIO", {}).get("len", -1)],
+        "lustre_size": [report._modules.get("LUSTRE", {}).get("len", -1)],
+        "heatmap_size": [report._modules.get("HEATMAP", {}).get("len", -1)],
+        "dxt_posix_size": [report._modules.get("DXT_POSIX", {}).get("len", -1)],
+        "dxt_mpiio_size": [report._modules.get("DXT_MPIIO", {}).get("len", -1)],
+        "pid": [pid],
+        "parent_pid": [parent_pid],
+    }
+    return pyarrow.table(log_metadata, schema=schema)
 
 
 def _file_paths_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
@@ -65,7 +91,11 @@ def _module_to_table(report: darshan.DarshanReport, module: str, log_uuid: uuid.
         df = counters.merge(fcounters, on=["id", "rank"], how="outer")
     else:
         df = counters
-    return pyarrow.Table.from_pandas(df, preserve_index=False)
+
+    table = pyarrow.Table.from_pandas(df, preserve_index=False)
+    column = pyarrow.array([log_uuid] * table.num_rows, type=pyarrow.uuid())
+    table = table.append_column("log_uuid", column)
+    return table
 
 
 def _dxt_to_table(report: darshan.DarshanReport, module: str, log_uuid: uuid.UUID) -> pyarrow.Table:
@@ -82,6 +112,7 @@ def _dxt_to_table(report: darshan.DarshanReport, module: str, log_uuid: uuid.UUI
         "length": [],
         "start_time": [],
         "end_time": [],
+        "log_uuid": []
     }
     extra_segment_fields: set[str] = set()
 
@@ -97,6 +128,7 @@ def _dxt_to_table(report: darshan.DarshanReport, module: str, log_uuid: uuid.UUI
                 columns["length"].append(seg["length"])
                 columns["start_time"].append(seg["start_time"])
                 columns["end_time"].append(seg["end_time"])
+                columns["log_uuid"].append(log_uuid)
                 # Newer darshan versions can attach extra per-segment fields
                 # (e.g. pthread_id / extra_info); keep them as columns too.
                 for key in seg.keys() - columns.keys():
@@ -122,13 +154,14 @@ def _dxt_to_table(report: darshan.DarshanReport, module: str, log_uuid: uuid.UUI
         "length": pyarrow.int64(),
         "start_time": pyarrow.float64(),
         "end_time": pyarrow.float64(),
+        "log_uuid": pyarrow.uuid(),
     }
     return pyarrow.table(
         {name: pyarrow.array(values, type=schema.get(name)) for name, values in columns.items()}
     )
 
 
-def _heatmap_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
+def _heatmap_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID) -> pyarrow.Table:
     """HEATMAP: one row per (heatmap module, rank, operation, time bin)."""
     report.read_all_heatmap_records()
     frames = []
@@ -144,10 +177,14 @@ def _heatmap_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
             frames.append(df)
     df = pandas.concat(frames, ignore_index=True)
     df = df.astype({"rank": "int64", "bin": "int64", "bytes": "int64"})
-    return pyarrow.Table.from_pandas(df, preserve_index=False)
+    
+    table = pyarrow.Table.from_pandas(df, preserve_index=False)
+    uuid_column = pyarrow.array([log_uuid] * table.num_rows, type=pyarrow.uuid())
+    table = table.append_column("log_uuid", uuid_column)
+    return table
 
 
-def _lustre_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
+def _lustre_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID) -> pyarrow.Table:
     """LUSTRE: one row per file stripe component."""
     # pydarshan's dtype="pandas" combines the per-record frames itself, but their "id"
     # columns mix int64/uint64 and get promoted to float64, corrupting the ids. Read
@@ -156,7 +193,10 @@ def _lustre_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
     while (rec := darshan_backend.log_get_record(report.log, "LUSTRE", dtype="pandas")) is not None:
         frames.append(rec["components"].astype({"id": "uint64"}))
     df = pandas.concat(frames, ignore_index=True)
-    return pyarrow.Table.from_pandas(df, preserve_index=False)
+    table = pyarrow.Table.from_pandas(df, preserve_index=False)
+    uuid_column = pyarrow.array([log_uuid] * table.num_rows, type=pyarrow.uuid())
+    table = table.append_column("log_uuid", uuid_column)
+    return table
 
 
 def _job_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
@@ -174,7 +214,7 @@ def _job_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
 
     # ATLAS-specific job things.
     try:
-        exe_split = report.metadata.get("exe").split()
+        exe_split = report.metadata.get("exe", "").split()
         row["exe"] = [exe_split[0]]
         row["arguments"] = [" ".join(exe_split[1:])]
     except:
@@ -201,7 +241,7 @@ def convert_log(log: Path, output_dir: Path | None = None) -> dict[str, Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # generate UUIDs for logs and jobs.
-    job_uuid = get_job_uuid(log) # generate a unique job id as the primary key in a db
+    job_uuid, parent_pid, child_pid = get_job_uuid(log) # generate a unique job id as the primary key in a db
 
     # generating a uuid for the log is simple.
     log_uuid = uuid.uuid7() # generate a unique log id as the primary key in a db
@@ -209,7 +249,11 @@ def convert_log(log: Path, output_dir: Path | None = None) -> dict[str, Path]:
     written = {}
     with darshan.DarshanReport(str(log), read_all=False) as report:
         # write log file metadata
-        table = _logs_to_table(report, log_uuid, job_uuid)
+        table = _logs_to_table(report, log_uuid, job_uuid, child_pid, parent_pid)
+        # write the log table
+        path = output_dir / "LOGS.parquet"
+        _write(table, path, "LOGS")
+        written["LOGS"] = path
 
         path = output_dir / "FILES.parquet"
         _write(_file_paths_to_table(report), path, "FILES")
@@ -226,9 +270,9 @@ def convert_log(log: Path, output_dir: Path | None = None) -> dict[str, Path]:
                 table = _dxt_to_table(report, module, log_uuid)
             elif module in SUPPORTED_MODULES:
                 if module == "HEATMAP":
-                    table = _heatmap_to_table(report)
+                    table = _heatmap_to_table(report, log_uuid)
                 elif module == "LUSTRE":
-                    table = _lustre_to_table(report)
+                    table = _lustre_to_table(report, log_uuid)
                 else:
                     table = _module_to_table(report, module, log_uuid)
             else:
@@ -259,7 +303,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
     pattern = "**/*.darshan" if args.recursive else "*.darshan"
-    logs = sorted(args.log_directory.glob(pattern))
+    logs = sorted(args.log_directory.glob(pattern)) # sort files for consistency
     if not logs:
         logger.warning("No darshan logs found in %s", args.log_directory)
 
