@@ -2,22 +2,77 @@ import duckdb
 
 from argparse import ArgumentParser
 from pathlib import Path
+from collections.abc import Iterator
 
 
-def generate_darshandb(parquet_logs: Path, db_path: Path):
-    ...
+def generate_darshandb(db_path: Path, schema: Path):
+    """Load the database schema."""
+    connection = None
+    # Create an in-memory db if db_path is none.
+    if db_path is None:
+        connection = duckdb.connect()
+    else:
+        connection = duckdb.connect(str(db_path.resolve()))
+
+    with open(schema, "r") as f:
+        schema_sql = f.read()
+
+    connection.execute(schema_sql)
+
+    return connection # return the connection to populate the db
 
 
-"""This file takes a set of darshan logs and inserts it into a physical duckdb setup."""
+def populate_darshandb(connection, parquet_logs: Iterator[Path]):
+    # sort logs so that JOBS and FILES are at the top of the database, since they 
+    # are reference by the module tables
+    def bring_job_to_top(name):
+        if name == "JOBS":
+            return 0
+        elif name == "LOGS":
+            return 1
+        elif name == "FILES":
+            return 2
+        else:
+            return 3
+
+    sorted_logs = sorted(parquet_logs, key=lambda x: bring_job_to_top(x.stem))
+
+    for log in sorted_logs:
+        log_name = log.stem.lower()
+        # get columns
+        # columns = [
+        #     r[0] for r in connection.execute("""
+        #         SELECT column_name
+        #         from information_schema.columns
+        #         WHERE table_name = '{log_name}' AND column_name <> 'row_id'
+        #         ORDER BY ordinal_position
+        #     """).fetchall()
+        # ]
+        # cols = ', '.join(columns)
+
+        # this is unsafe
+        print(f"Adding parquet {log_name}")
+        connection.execute(f"""
+            INSERT INTO {log_name} BY NAME
+            SELECT * FROM read_parquet('{log.resolve()}', union_by_name=True)
+        """)
+        connection.table(f"{log_name}").show()
+
+
+
+
+"""This file takes a set of darshan logs and saves it to a duckdb file."""
 if __name__ == "__main__":
     args = ArgumentParser()
     args.add_argument(
         "--parquet-logs", type=str, required=True, 
-        help="Path to the parquet logs to be inserted into the database. These should be generated form convert_darshan_logs_to_parquet.py"
+        help="Path to the root directory containing parquet logs to be inserted into the database. " \
+        "These should be generated form convert_darshan_logs_to_parquet.py"
     )
     args.add_argument(
-        "--db-path", type=str, required=True,
-        help="The path to save the duckdb database to. If the database already exists, it will be appended to."
+        "--db-name", type=str,
+        help="The name of the duckdb database to create. If unspecified, the database will be kept in memory. " \
+        "If the database already exists, it will be appended to."
     )
     args.add_argument(
         "--overwrite", action="store_true",
@@ -28,10 +83,19 @@ if __name__ == "__main__":
     )
     args = args.parse_args()
 
+    if args.overwrite and args.db_name is None:
+        raise ValueError("Cannot overwrite an in-memory database. Please specify a database name.")
+
+    if args.overwrite and Path(args.db_name).exists():
+        Path(args.db_name).unlink()
+
     log_path = Path(args.parquet_logs)
-    duckdb_path = Path(args.db_path)
+    db_name = Path(args.db_name)
     schema = Path(args.schema)
 
+    # generator for log paths
+    logs = log_path.glob("**/*.parquet")
 
-    generate_darshandb(log_path, duckdb_path)
-
+    connection = generate_darshandb(db_name, schema)
+    populate_darshandb(connection, logs)
+    connection.close()

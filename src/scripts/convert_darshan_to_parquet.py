@@ -37,26 +37,27 @@ def get_job_uuid(log: Path) -> tuple[uuid.UUID, str, str]:
     return job_uuid, parent_pid, child_pid
 
 
-def _logs_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID, job_uuid: uuid.UUID, pid: str, parent_pid: str) -> pyarrow.Table:
+def _logs_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID, job_uuid: uuid.UUID, pid: str, parent_pid: str, log_path: Path) -> pyarrow.Table:
     """Generates a table with log-specific metadata. That way we can directly tie log files to 
     traced files for each job and quick querying of workers for each job."""
     # print(report._modules)
     schema = pyarrow.schema({
-        "log_uuid": pyarrow.uuid(),
-        "job_uuid": pyarrow.uuid(),
+        "log_uuid": pyarrow.binary(),
+        "job_uuid": pyarrow.binary(),
+        "path": pyarrow.string(),
+        "pid": pyarrow.string(),
+        "parent_pid": pyarrow.string(),
         "posix_size": pyarrow.int64(),
         "stdio_size": pyarrow.int64(),
         "lustre_size": pyarrow.int64(),
         "heatmap_size": pyarrow.int64(),
         "dxt_posix_size": pyarrow.int64(),
         "dxt_mpiio_size": pyarrow.int64(),
-        "pid": pyarrow.string(),
-        "parent_pid": pyarrow.string()
     })
 
     log_metadata = {
-        "log_uuid": [log_uuid],
-        "job_uuid": [job_uuid],
+        "log_uuid": [log_uuid.bytes],
+        "job_uuid": [job_uuid.bytes],
         "posix_size": [report._modules.get("POSIX", {}).get("len", -1)], # set size to -1 if not found
         "stdio_size": [report._modules.get("STDIO", {}).get("len", -1)],
         "lustre_size": [report._modules.get("LUSTRE", {}).get("len", -1)],
@@ -65,6 +66,7 @@ def _logs_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID, job_uuid:
         "dxt_mpiio_size": [report._modules.get("DXT_MPIIO", {}).get("len", -1)],
         "pid": [pid],
         "parent_pid": [parent_pid],
+        "path": [str(log_path.resolve())]
     }
     return pyarrow.table(log_metadata, schema=schema)
 
@@ -75,6 +77,7 @@ def _file_paths_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
     #        path. The chance of this is extremely unlikely but not impossible.
     report.read_name_records()
     names = report.name_records
+    print(len(names))
     return pyarrow.table({
         "id": pyarrow.array(list(names.keys()), type=pyarrow.uint64()),
         "path": pyarrow.array(list(names.values()), type=pyarrow.string()),
@@ -93,7 +96,7 @@ def _module_to_table(report: darshan.DarshanReport, module: str, log_uuid: uuid.
         df = counters
 
     table = pyarrow.Table.from_pandas(df, preserve_index=False)
-    column = pyarrow.array([log_uuid] * table.num_rows, type=pyarrow.uuid())
+    column = pyarrow.array([log_uuid.bytes] * table.num_rows, type=pyarrow.binary())
     table = table.append_column("log_uuid", column)
     return table
 
@@ -128,7 +131,7 @@ def _dxt_to_table(report: darshan.DarshanReport, module: str, log_uuid: uuid.UUI
                 columns["length"].append(seg["length"])
                 columns["start_time"].append(seg["start_time"])
                 columns["end_time"].append(seg["end_time"])
-                columns["log_uuid"].append(log_uuid)
+                columns["log_uuid"].append(log_uuid.bytes)
                 # Newer darshan versions can attach extra per-segment fields
                 # (e.g. pthread_id / extra_info); keep them as columns too.
                 for key in seg.keys() - columns.keys():
@@ -154,7 +157,7 @@ def _dxt_to_table(report: darshan.DarshanReport, module: str, log_uuid: uuid.UUI
         "length": pyarrow.int64(),
         "start_time": pyarrow.float64(),
         "end_time": pyarrow.float64(),
-        "log_uuid": pyarrow.uuid(),
+        "log_uuid": pyarrow.binary(),
     }
     return pyarrow.table(
         {name: pyarrow.array(values, type=schema.get(name)) for name, values in columns.items()}
@@ -179,7 +182,7 @@ def _heatmap_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID) -> pya
     df = df.astype({"rank": "int64", "bin": "int64", "bytes": "int64"})
     
     table = pyarrow.Table.from_pandas(df, preserve_index=False)
-    uuid_column = pyarrow.array([log_uuid] * table.num_rows, type=pyarrow.uuid())
+    uuid_column = pyarrow.array([log_uuid.bytes] * table.num_rows, type=pyarrow.binary())
     table = table.append_column("log_uuid", uuid_column)
     return table
 
@@ -194,18 +197,19 @@ def _lustre_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID) -> pyar
         frames.append(rec["components"].astype({"id": "uint64"}))
     df = pandas.concat(frames, ignore_index=True)
     table = pyarrow.Table.from_pandas(df, preserve_index=False)
-    uuid_column = pyarrow.array([log_uuid] * table.num_rows, type=pyarrow.uuid())
+    uuid_column = pyarrow.array([log_uuid.bytes] * table.num_rows, type=pyarrow.binary())
     table = table.append_column("log_uuid", uuid_column)
     return table
 
 
-def _job_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
+def _job_to_table(report: darshan.DarshanReport, log_path: Path, job_uuid: uuid.UUID) -> pyarrow.Table:
     """Job metadata: a single row with every job field as a column."""
     job = dict(report.metadata["job"])
     # Free-form key/value metadata (lib_ver, MPI-IO hints, ...) can differ between
     # logs, so it is kept as a map column to keep the schema stable.
     metadata = job.pop("metadata", {}) or {}
     row = {key: [value] for key, value in job.items()}
+    row["uid"] = [str(job.get("uid"))]  # convert to string for db
 
     # save row as a string to easily convert to a db
     row["metadata"] = pyarrow.array(
@@ -219,6 +223,8 @@ def _job_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
         row["arguments"] = [" ".join(exe_split[1:])]
     except:
         raise ValueError("Could not get exe from darshan log.")
+
+    row["job_uuid"] = [job_uuid.bytes]
 
     return pyarrow.table(row)
 
@@ -249,7 +255,7 @@ def convert_log(log: Path, output_dir: Path | None = None) -> dict[str, Path]:
     written = {}
     with darshan.DarshanReport(str(log), read_all=False) as report:
         # write log file metadata
-        table = _logs_to_table(report, log_uuid, job_uuid, child_pid, parent_pid)
+        table = _logs_to_table(report, log_uuid, job_uuid, child_pid, parent_pid, log)
         # write the log table
         path = output_dir / "LOGS.parquet"
         _write(table, path, "LOGS")
@@ -260,7 +266,7 @@ def convert_log(log: Path, output_dir: Path | None = None) -> dict[str, Path]:
         written["FILES"] = path
 
         path = output_dir / "JOBS.parquet"
-        _write(_job_to_table(report), path, "JOBS")
+        _write(_job_to_table(report, log, job_uuid), path, "JOBS")
         written["JOBS"] = path
 
         for module in report.modules:
