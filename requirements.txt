@@ -3,7 +3,6 @@ cffi==2.1.1
 contourpy==1.4.0
 cycler==0.12.1
 darshan==3.6.0
--e git+ssh://git@github.com/WesKw/DarshanDB.git@a90b7080e237f60ec59f8313057e5570edff1049#egg=DarshanDB
 deltalake==1.6.6
 Deprecated==3.0.1
 duckdb==2.0.1
