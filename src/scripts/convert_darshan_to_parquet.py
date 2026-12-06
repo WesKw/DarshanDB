@@ -5,12 +5,12 @@ import uuid
 import re
 
 import darshan
-from darshan.backend import cffi_backend as darshan_backend
 import pandas
 import pyarrow
 import pyarrow.parquet
 
 from pathlib import Path
+from darshan.backend import cffi_backend as darshan_backend
 
 
 logger = logging.getLogger(__name__)
@@ -21,6 +21,12 @@ SUPPORTED_DXT_MODULES = {"DXT_POSIX", "DXT_MPIIO"}
  # we need this in order to track logs. We might get logs that are out of order
  # It's possible that there will be overlapping IDs. 
 PID_MAPPING = {}
+UUID4_PATH = Path(__file__).resolve().parent / "uuid4.string"
+
+
+def load_uuid4():
+    with open(UUID4_PATH) as uuid4_file:
+        return uuid.UUID(uuid4_file.read().strip())
 
 
 def get_job_uuid(log: Path) -> tuple[uuid.UUID, str, str]:
@@ -30,8 +36,9 @@ def get_job_uuid(log: Path) -> tuple[uuid.UUID, str, str]:
     pids = re.findall(r"id\d+-\d+_", log.name)[0] # guaranteed in log file name
     parent_pid = pids.replace("id", "").split("-")[0]
     child_pid = pids.replace("id", "").split("-")[1].replace("_", "")
+
     if parent_pid not in PID_MAPPING:
-        PID_MAPPING[parent_pid] = uuid.uuid7() # generate a unique job id as the primary key in a db
+        PID_MAPPING[parent_pid] = uuid.uuid5(load_uuid4(), str(log.parent)) # generate a uuid based on the directory of the log location
     job_uuid = PID_MAPPING[parent_pid]
 
     return job_uuid, parent_pid, child_pid
@@ -77,7 +84,6 @@ def _file_paths_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
     #        path. The chance of this is extremely unlikely but not impossible.
     report.read_name_records()
     names = report.name_records
-    print(len(names))
     return pyarrow.table({
         "id": pyarrow.array(list(names.keys()), type=pyarrow.uint64()),
         "path": pyarrow.array(list(names.values()), type=pyarrow.string()),
@@ -249,8 +255,8 @@ def convert_log(log: Path, output_dir: Path | None = None) -> dict[str, Path]:
     # generate UUIDs for logs and jobs.
     job_uuid, parent_pid, child_pid = get_job_uuid(log) # generate a unique job id as the primary key in a db
 
-    # generating a uuid for the log is simple.
-    log_uuid = uuid.uuid7() # generate a unique log id as the primary key in a db
+    # generating a uuid for the log based on the full path (that way we can easily check if a log has already been inserted into the db)
+    log_uuid = uuid.uuid4(load_uuid4(), str(log)) # generate a unique log id as the primary key in a db
 
     written = {}
     with darshan.DarshanReport(str(log), read_all=False) as report:
