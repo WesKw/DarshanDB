@@ -19,7 +19,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Install package
-        run: pip install
+        run: pip install .
       - name: Test schema
         run: pytest tests/test_db_generation.py
       - name: Test log conversion
