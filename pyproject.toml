@@ -1,0 +1,19 @@
+[project]
+name = "DarshanDB"
+version = "0.0.1"
+description = "A small project for migrating darshan logs into a database backend."
+dependencies = [
+    "darshan",
+    "pyarrow",
+    "duckdb",
+    "pytest"
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.package-data]
+"*" = ["**/*.sql", "**/*.darshan"]

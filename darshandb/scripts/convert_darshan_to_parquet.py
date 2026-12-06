@@ -1,6 +1,5 @@
 import argparse
 import logging
-import datetime
 import uuid
 import re
 
@@ -12,21 +11,16 @@ import pyarrow.parquet
 from pathlib import Path
 from darshan.backend import cffi_backend as darshan_backend
 
+from constants import STATIC_UUID4_NAMESPACE
+from constants import SUPPORTED_DARSHAN_MODULES
+from constants import SUPPORTED_DXT_MODULES
+
 
 logger = logging.getLogger(__name__)
-
-SUPPORTED_MODULES = {"POSIX", "STDIO", "LUSTRE", "HEATMAP"}
-SUPPORTED_DXT_MODULES = {"DXT_POSIX", "DXT_MPIIO"}
 
  # we need this in order to track logs. We might get logs that are out of order
  # It's possible that there will be overlapping IDs. 
 PID_MAPPING = {}
-UUID4_PATH = Path(__file__).resolve().parent / "uuid4.string"
-
-
-def load_uuid4():
-    with open(UUID4_PATH) as uuid4_file:
-        return uuid.UUID(uuid4_file.read().strip())
 
 
 def get_job_uuid(log: Path) -> tuple[uuid.UUID, str, str]:
@@ -38,7 +32,7 @@ def get_job_uuid(log: Path) -> tuple[uuid.UUID, str, str]:
     child_pid = pids.replace("id", "").split("-")[1].replace("_", "")
 
     if parent_pid not in PID_MAPPING:
-        PID_MAPPING[parent_pid] = uuid.uuid5(load_uuid4(), str(log.parent)) # generate a uuid based on the directory of the log location
+        PID_MAPPING[parent_pid] = uuid.uuid5(STATIC_UUID4_NAMESPACE, str(log.parent)) # generate a uuid based on the directory of the log location
     job_uuid = PID_MAPPING[parent_pid]
 
     return job_uuid, parent_pid, child_pid
@@ -256,7 +250,7 @@ def convert_log(log: Path, output_dir: Path | None = None) -> dict[str, Path]:
     job_uuid, parent_pid, child_pid = get_job_uuid(log) # generate a unique job id as the primary key in a db
 
     # generating a uuid for the log based on the full path (that way we can easily check if a log has already been inserted into the db)
-    log_uuid = uuid.uuid4(load_uuid4(), str(log)) # generate a unique log id as the primary key in a db
+    log_uuid = uuid.uuid4(STATIC_UUID4_NAMESPACE, str(log)) # generate a unique log id as the primary key in a db
 
     written = {}
     with darshan.DarshanReport(str(log), read_all=False) as report:
@@ -280,7 +274,7 @@ def convert_log(log: Path, output_dir: Path | None = None) -> dict[str, Path]:
 
             if module in SUPPORTED_DXT_MODULES:
                 table = _dxt_to_table(report, module, log_uuid)
-            elif module in SUPPORTED_MODULES:
+            elif module in SUPPORTED_DARSHAN_MODULES:
                 if module == "HEATMAP":
                     # table = _heatmap_to_table(report, log_uuid)
                     continue

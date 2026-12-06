@@ -5,7 +5,7 @@ from pathlib import Path
 from collections.abc import Iterator
 
 
-def generate_darshandb(db_path: Path, schema: Path):
+def open_darshandb(db_path: Path, schema: Path):
     """Load the database schema."""
     connection = None
     # Create an in-memory db if db_path is none.
@@ -59,6 +59,10 @@ def populate_darshandb(connection, parquet_logs: Iterator[Path]):
         connection.table(f"{log_name}").show()
 
 
+def close_darshandb(connection):
+    connection.close()
+
+
 
 
 """This file takes a set of darshan logs and saves it to a duckdb file."""
@@ -96,6 +100,6 @@ if __name__ == "__main__":
     # generator for log paths
     logs = log_path.glob("**/*.parquet")
 
-    connection = generate_darshandb(db_name, schema)
+    connection = open_darshandb(db_name, schema)
     populate_darshandb(connection, logs)
-    connection.close()
+    close_darshandb(connection)
