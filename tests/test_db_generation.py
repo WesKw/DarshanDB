@@ -5,7 +5,7 @@ from importlib.resources import files
 from pathlib import Path
 from darshandb.scripts.add_darshan_logs_to_db import open_darshandb
 
-from test_constants import LOG_COLUMNS
+# from test_constants import LOG_COLUMNS
 
 
 # If any updates are made to the darshan schema (i.e. new information is
