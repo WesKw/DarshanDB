@@ -1,12 +1,17 @@
 import duckdb
 
-from argparse import ArgumentParser
+from argparse import ArgumentParser, Namespace
 from pathlib import Path
 from collections.abc import Iterator
 
 
 def open_darshandb(db_path: Path, schema: Path):
-    """Load the database schema."""
+    """
+    Load the database schema.
+    
+    :param db_path: Path, Path to the database file. If None, an in-memory database is used instead
+    :param schema: Path, Path to the schema file to generate the database tables. Should be compatible with duckdb.
+    """
     connection = None
     # Create an in-memory db if db_path is none.
     if db_path is None:
@@ -23,6 +28,12 @@ def open_darshandb(db_path: Path, schema: Path):
 
 
 def populate_darshandb(connection, parquet_logs: Iterator[Path]):
+    """
+    Populates the darshan database with user-specified parquet logs.
+
+    :param connection: duckdb connection object
+    :param parquet_logs: Iterator[Path], An iterator of paths to the parquet logs to insert
+    """
     # sort logs so that JOBS and FILES are at the top of the database, since they 
     # are reference by the module tables
     def bring_job_to_top(name):
@@ -60,9 +71,36 @@ def populate_darshandb(connection, parquet_logs: Iterator[Path]):
 
 
 def close_darshandb(connection):
+    """
+    Closes the darshan database connection.
+
+    :param connection: duckdb connection object
+    """
     connection.close()
 
 
+def insert_darshan_logs(args: Namespace):
+    """
+    Inserts darshan logs into a duckdb database.
+
+    :param args: Namespace, contains the arguments passed to the script.
+    """
+    if args.overwrite and args.db_name is None:
+        raise ValueError("Cannot overwrite an in-memory database. Please specify a database name.")
+
+    if args.overwrite and Path(args.db_name).exists():
+        Path(args.db_name).unlink()
+
+    log_path = Path(args.parquet_logs)
+    db_name = Path(args.db_name)
+    schema = Path(args.schema)
+
+    # generator for log paths
+    logs = log_path.glob("**/*.parquet")
+
+    connection = open_darshandb(db_name, schema)
+    populate_darshandb(connection, logs)
+    close_darshandb(connection)
 
 
 """This file takes a set of darshan logs and saves it to a duckdb file."""
@@ -87,19 +125,21 @@ if __name__ == "__main__":
     )
     args = args.parse_args()
 
-    if args.overwrite and args.db_name is None:
-        raise ValueError("Cannot overwrite an in-memory database. Please specify a database name.")
+    insert_darshan_logs(args)
 
-    if args.overwrite and Path(args.db_name).exists():
-        Path(args.db_name).unlink()
+    # if args.overwrite and args.db_name is None:
+    #     raise ValueError("Cannot overwrite an in-memory database. Please specify a database name.")
 
-    log_path = Path(args.parquet_logs)
-    db_name = Path(args.db_name)
-    schema = Path(args.schema)
+    # if args.overwrite and Path(args.db_name).exists():
+    #     Path(args.db_name).unlink()
 
-    # generator for log paths
-    logs = log_path.glob("**/*.parquet")
+    # log_path = Path(args.parquet_logs)
+    # db_name = Path(args.db_name)
+    # schema = Path(args.schema)
 
-    connection = open_darshandb(db_name, schema)
-    populate_darshandb(connection, logs)
-    close_darshandb(connection)
+    # # generator for log paths
+    # logs = log_path.glob("**/*.parquet")
+
+    # connection = open_darshandb(db_name, schema)
+    # populate_darshandb(connection, logs)
+    # close_darshandb(connection)

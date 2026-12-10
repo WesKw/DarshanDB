@@ -24,9 +24,17 @@ PID_MAPPING = {}
 
 
 def get_job_uuid(log: Path) -> tuple[uuid.UUID, str, str]:
-    """Gets or generates a UUID for a job. Repeat PIDs across multiple logs all have the same parent
-    process, so they're all a part of the same job. The chances a PID being reused across multiple logs
-    is pretty low, but not impossible."""
+    """
+    Gets or generates a UUID for a job. Repeat PIDs across multiple logs all have the same parent
+    process, so they're all a part of the same job.
+
+    Job uuids are generated using a statuc uuid4 namespace and the directory that all the logs are in.
+    This ensures that we know which job each log belonds to because we can easily generate the uuid from
+    a given log.
+    
+    :param log: Path, The path to the darshan log file.
+    :return: tuple[uuid.UUID, str, str], The job UUID, parent PID, and child PID all in one object.
+    """
     pids = re.findall(r"id\d+-\d+_", log.name)[0] # guaranteed in log file name
     parent_pid = pids.replace("id", "").split("-")[0]
     child_pid = pids.replace("id", "").split("-")[1].replace("_", "")
@@ -39,8 +47,18 @@ def get_job_uuid(log: Path) -> tuple[uuid.UUID, str, str]:
 
 
 def _logs_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID, job_uuid: uuid.UUID, pid: str, parent_pid: str, log_path: Path) -> pyarrow.Table:
-    """Generates a table with log-specific metadata. That way we can directly tie log files to 
-    traced files for each job and quick querying of workers for each job."""
+    """
+    Generates a table with log-specific metadata. That way we can directly tie log files to 
+    traced files for each job and quick querying of workers for each job.
+    
+    :param report: darshan.DarshanReport, The darshan report object.
+    :param log_uuid: uuid.UUID, The UUID for the log file.
+    :param job_uuid: uuid.UUID, The UUID for the job.
+    :param pid: str, The PID of the process that generated the log.
+    :param parent_pid: str, The parent PID of the process that generated the log.
+    :param log_path: Path, The path to the darshan log file.
+    :return: pyarrow.Table, A table with log-specific metadata.
+    """
     # print(report._modules)
     schema = pyarrow.schema({
         "log_uuid": pyarrow.binary(),
@@ -73,7 +91,13 @@ def _logs_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID, job_uuid:
 
 
 def _file_paths_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
-    """Name records: one row per record ``id`` with its file path, to join against modules."""
+    """
+    Generates table containing files.
+    Name records: one row per record ``id`` with its file path, to join against modules.
+    
+    :param report: darshan.DarshanReport, The darshan report object.
+    :return: pyarrow.Table, A table with file paths.
+    """
     # todo:: Need to check if file already exists in the parquet files but contains a different
     #        path. The chance of this is extremely unlikely but not impossible.
     report.read_name_records()
@@ -85,7 +109,14 @@ def _file_paths_to_table(report: darshan.DarshanReport) -> pyarrow.Table:
 
 
 def _module_to_table(report: darshan.DarshanReport, module: str, log_uuid: uuid.UUID) -> pyarrow.Table:
-    """Counter based modules (POSIX, STDIO, MPI-IO, ...): one row per (record, rank)."""
+    """
+    Generates tables for counter based modules (POSIX, STDIO, MPI-IO, ...): one row per (record, rank).
+    
+    :param report: darshan.DarshanReport, The darshan report object.
+    :param module: str, The name of the module to generate a table for.
+    :param log_uuid: uuid.UUID, The UUID for the log file.
+    :return: pyarrow.Table, A table with module data.
+    """
     report.mod_read_all_records(module, dtype="numpy", warnings=False)
     dfs = report.records[module].to_df()
     counters = dfs["counters"]
@@ -102,7 +133,14 @@ def _module_to_table(report: darshan.DarshanReport, module: str, log_uuid: uuid.
 
 
 def _dxt_to_table(report: darshan.DarshanReport, module: str, log_uuid: uuid.UUID) -> pyarrow.Table:
-    """DXT modules: exploded so that every read/write operation is its own row."""
+    """
+    Generates tables for DXT modules: exploded so that every read/write operation is its own row.
+    
+    :param report: darshan.DarshanReport, The darshan report object.
+    :param module: str, The name of the module to generate a table for.
+    :param log_uuid: uuid.UUID, The UUID for the log file.
+    :return: pyarrow.Table, A table with DXT module data.
+    """
     report.mod_read_all_dxt_records(module, dtype="dict", warnings=False)
     records = report.records[module]
 
@@ -165,7 +203,13 @@ def _dxt_to_table(report: darshan.DarshanReport, module: str, log_uuid: uuid.UUI
 
 
 def _heatmap_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID) -> pyarrow.Table:
-    """HEATMAP: one row per (heatmap module, rank, operation, time bin)."""
+    """
+    Generates a table for the heatmap module: one row per (heatmap module, rank, operation, time bin).
+    
+    :param report: darshan.DarshanReport, The darshan report object.
+    :param log_uuid: uuid.UUID, The UUID for the log file.
+    :return: pyarrow.Table, A table with heatmap data.
+    """
     report.read_all_heatmap_records()
     frames = []
     for heatmap_module, heatmap in report.heatmaps.items():
@@ -188,7 +232,13 @@ def _heatmap_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID) -> pya
 
 
 def _lustre_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID) -> pyarrow.Table:
-    """LUSTRE: one row per file stripe component."""
+    """
+    Generates a table for the LUSTRE module: one row per file stripe component.
+    
+    :param report: darshan.DarshanReport, The darshan report object.
+    :param log_uuid: uuid.UUID, The UUID for the log file.
+    :return: pyarrow.Table, A table with LUSTRE data.
+    """
     # pydarshan's dtype="pandas" combines the per-record frames itself, but their "id"
     # columns mix int64/uint64 and get promoted to float64, corrupting the ids. Read
     # the records individually and normalise "id" to uint64 before combining.
@@ -203,7 +253,14 @@ def _lustre_to_table(report: darshan.DarshanReport, log_uuid: uuid.UUID) -> pyar
 
 
 def _job_to_table(report: darshan.DarshanReport, log_path: Path, job_uuid: uuid.UUID) -> pyarrow.Table:
-    """Job metadata: a single row with every job field as a column."""
+    """
+    Job metadata: a single row with every job field as a column.
+
+    :param report: darshan.DarshanReport, The darshan report object.
+    :param log_path: Path, The path to the log file.
+    :param job_uuid: uuid.UUID, The UUID for the job.
+    :return: pyarrow.Table, A table with job metadata.
+    """
     job = dict(report.metadata["job"])
     # Free-form key/value metadata (lib_ver, MPI-IO hints, ...) can differ between
     # logs, so it is kept as a map column to keep the schema stable.
@@ -230,17 +287,30 @@ def _job_to_table(report: darshan.DarshanReport, log_path: Path, job_uuid: uuid.
 
 
 def _write(table: pyarrow.Table, path: Path, name: str) -> None:
+    """
+    Writes a pyarrow table to a parquet file.
+    Parquet files are generated for easy insertion of log data into a database file.
+
+    :param table: pyarrow.Table, The table to write to a parquet file.
+    :param path: Path, The path to write the parquet file to.
+    :param name: str, The name of the table being written.
+    """
     pyarrow.parquet.write_table(table, path)
     logger.info("Wrote %s (%d rows) to %s", name, table.num_rows, path)
 
 
 def convert_log(log: Path, output_dir: Path | None = None) -> dict[str, Path]:
-    """Convert a darshan log into one parquet file per module, plus the job metadata
+    """
+    Convert a darshan log into one parquet file per module, plus the job metadata
     and a record id -> file path mapping.
 
     Files are written to ``output_dir/<MODULE>.parquet``, ``output_dir/JOB.parquet`` and
     ``output_dir/FILE_PATHS.parquet`` (default: ``./<log stem>/``). Returns a mapping of
     module name (or ``"JOB"`` / ``"FILES"``) to written file.
+
+    :param log: Path, The path to the darshan log file.
+    :param output_dir: Path | None, The directory to write the parquet files to.
+    :return: dict[str, Path], A mapping of module name to written parquet file path
     """
     log = Path(log)
     output_dir = Path(output_dir) if output_dir is not None else Path.cwd() / log.stem
