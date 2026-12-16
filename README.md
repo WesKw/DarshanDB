@@ -24,7 +24,7 @@ This system should allow for:
 
 3) Simple insertion of new logs into a pre-existing darshan database while keeping previous log data unique and intact.
 
-4) Log identification should be unique to 
+4) Logs should have unique identifiers based on the workflow type and when it was ran.
 
 5) Eliminate the need to use messy and error prone log paths when querying data.
 
